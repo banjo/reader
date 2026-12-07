@@ -1,2 +1,27 @@
-node_modules
+# Dependencies, build output and caches
 **/node_modules
+**/dist
+**/build
+**/.turbo
+**/.vercel
+out
+**/*.tsbuildinfo
+**/coverage
+
+# VCS, CI and editor files
+.git
+.github
+.vscode
+.DS_Store
+
+# Secrets and local config (never send to the build context)
+**/.env
+**/.env.*
+!**/.env.example
+apps/api/banjo-rss-service-key.json
+backups
+
+# Not needed to build the images
+docker
+*.md
+**/tests
