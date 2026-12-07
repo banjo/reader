@@ -2,20 +2,19 @@
 FROM node:24-alpine AS base
 RUN apk add --no-cache openssl
 
-# Use Node.js LTS version
+# Prune the monorepo down to what api needs
 FROM base AS builder
 
 WORKDIR /app
 COPY package.json .
 RUN npm add -g turbo@2.11.10
 
-# Create turbo file
 COPY . .
 RUN turbo prune --scope=api --docker
 
+# Install all dependencies and build (build tooling never reaches the final image)
 FROM base AS installer
 
-# Install build dependencies
 RUN apk add --update python3 make g++\
     && rm -rf /var/cache/apk/*
 
@@ -29,9 +28,31 @@ COPY --from=builder /app/out/json/ .
 COPY --from=builder /app/out/pnpm-lock.yaml ./pnpm-lock.yaml
 RUN pnpm install --prod=false --frozen-lockfile
 
-# Build the project
+# Build the project (also runs prisma generate via the db package)
 COPY --from=builder /app/out/full/ .
 RUN turbo build --filter=api...
+
+# Install production dependencies only
+FROM base AS prod-deps
+
+WORKDIR /app
+RUN npm add -g pnpm@8.7.4
+
+COPY .gitignore .gitignore
+COPY --from=builder /app/out/json/ .
+COPY --from=builder /app/out/pnpm-lock.yaml ./pnpm-lock.yaml
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts \
+    && pnpm store prune \
+    && rm -rf /root/.local/share/pnpm /root/.cache
+
+# Drop what the runtime never loads: the Prisma CLI and its tooling (only the
+# generated client + native query engine are used), TypeScript, and the unused
+# WASM / edge variants of the Prisma runtime.
+RUN cd node_modules \
+    && rm -rf prisma effect typescript \
+       @prisma/config @prisma/engines @prisma/engines-version @prisma/fetch-engine @prisma/get-platform @prisma/debug \
+       @prisma/client/generator-build \
+    && rm -f @prisma/client/runtime/*wasm* @prisma/client/runtime/*.d.ts @prisma/client/runtime/*.d.mts
 
 # Production Stage
 FROM base AS production
@@ -39,12 +60,13 @@ FROM base AS production
 # Create directory for the application
 WORKDIR /app
 
-# Copy the required directories from the installer stage
-COPY --from=installer /app/apps/api ./apps/api
-# COPY --from=installer /app/packages/db ./packages/db
-COPY --from=installer /app/node_modules ./node_modules
+# Production node_modules plus the generated Prisma client (query engine) from the build
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=installer /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=installer /app/apps/api/package.json ./apps/api/package.json
+COPY --from=installer /app/apps/api/dist/index.cjs ./apps/api/dist/index.cjs
 
-# Change workdir to the worker app
+# Change workdir to the api app
 WORKDIR /app/apps/api
 
 EXPOSE 3003
