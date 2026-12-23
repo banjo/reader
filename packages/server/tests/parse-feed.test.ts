@@ -3,6 +3,7 @@ process.env.ALLOW_PRIVATE_NETWORK_REQUESTS = "true";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
+import { Result } from "utils";
 import { ParseItem, ParseItemSchema, ParseService } from "../src/services/ParseService";
 import { FeedRefresh } from "../src/shared/lib/feed-refresh";
 
@@ -94,17 +95,27 @@ test("bad posts and duplicate links do not reject a valid feed", async t => {
     assert.equal(result.data.items[1]?.title, "Fallback title");
 });
 
+const storedLinks = (stored: string[]) => async (links: string[]) =>
+    Result.ok({
+        knownLinks: new Set(links.filter(link => stored.includes(link))),
+        storedCount: stored.length,
+    });
+
 test("empty feeds are valid and broken XML returns an error", async t => {
     const empty = await serveFeed(
         t,
         '<?xml version="1.0"?><rss version="2.0"><channel><title>Empty</title><link>https://posts.test</link></channel></rss>'
     );
-    const result = await ParseService.shouldParseAgain({ url: empty, currentLinks: new Set() });
+    const result = await ParseService.shouldParseAgain({
+        url: empty,
+        getStoredLinks: storedLinks([]),
+    });
     assert.ok(result.success);
     assert.deepEqual(result.data, []);
     const broken = await serveFeed(t, "<rss><channel>broken");
     assert.equal(
-        (await ParseService.shouldParseAgain({ url: broken, currentLinks: new Set() })).success,
+        (await ParseService.shouldParseAgain({ url: broken, getStoredLinks: storedLinks([]) }))
+            .success,
         false
     );
 });
@@ -120,16 +131,47 @@ test("initial imports select the newest 200 unique posts even in oldest-first fe
 
 test("refresh does not undo the initial limit or drop large batches of genuinely new posts", () => {
     const posts = Array.from({ length: 5000 }, (_, index) => makePost(index));
-    const currentLinks = new Set(FeedRefresh.selectInitialFeedItems(posts).map(item => item.link));
-    assert.deepEqual(FeedRefresh.selectNewFeedItems({ items: posts, currentLinks }), []);
+    const knownLinks = new Set(FeedRefresh.selectInitialFeedItems(posts).map(item => item.link));
+    const storedCount = knownLinks.size;
+    assert.deepEqual(FeedRefresh.selectNewFeedItems({ items: posts, knownLinks, storedCount }), []);
     const fresh = Array.from({ length: 300 }, (_, index) => makePost(index + 5000));
-    const result = FeedRefresh.selectNewFeedItems({ items: [...posts, ...fresh], currentLinks });
+    const result = FeedRefresh.selectNewFeedItems({
+        items: [...posts, ...fresh],
+        knownLinks,
+        storedCount,
+    });
     assert.equal(result.length, 300);
     assert.ok(result.every(item => Number(item.link.split("/").at(-1)) >= 5000));
     assert.equal(
-        FeedRefresh.selectNewFeedItems({ items: posts, currentLinks: new Set() }).length,
+        FeedRefresh.selectNewFeedItems({ items: posts, knownLinks: new Set(), storedCount: 0 })
+            .length,
         200
     );
+});
+
+test("a full feed without any known link in the RSS document gets at most 200 posts", () => {
+    const posts = Array.from({ length: 5000 }, (_, index) => makePost(index));
+    const select = (storedCount: number) =>
+        FeedRefresh.selectNewFeedItems({ items: posts, knownLinks: new Set(), storedCount });
+    assert.equal(select(200).length, 200);
+    assert.equal(select(200)[0]?.title, "Post 4999");
+    assert.equal(select(199).length, 5000);
+});
+
+test("a failed lookup of stored links fails the refresh as retryable", async t => {
+    const url = await serveFeed(
+        t,
+        `<?xml version="1.0"?><rss version="2.0"><channel>
+        <title>Posts</title><link>https://posts.test</link>
+        <item><title>Post</title><link>https://posts.test/post</link></item>
+    </channel></rss>`
+    );
+    const result = await ParseService.shouldParseAgain({
+        url,
+        getStoredLinks: async () => Result.error("Database down", "InternalError"),
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.retryable, true);
 });
 
 test("new posts are detected by link, not by title or presence of publication dates", async t => {
@@ -143,7 +185,7 @@ test("new posts are detected by link, not by title or presence of publication da
     );
     const result = await ParseService.shouldParseAgain({
         url,
-        currentLinks: new Set(["https://posts.test/old"]),
+        getStoredLinks: storedLinks(["https://posts.test/old"]),
     });
     assert.ok(result.success);
     assert.equal(result.data.length, 1);
