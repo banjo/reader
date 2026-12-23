@@ -279,10 +279,14 @@ test(
                 assert.ok(job.data.contentIds.every(id => Number.isInteger(id)));
                 const source = await FeedRepository.getFeedForRefresh(feed.id);
                 assert.ok(source.success);
-                assert.deepEqual(Object.keys(source.data).sort(), ["contentItems", "id", "rssUrl"]);
-                assert.ok(
-                    source.data.contentItems.every(item => Object.keys(item).join() === "link")
-                );
+                assert.deepEqual(Object.keys(source.data).sort(), ["id", "rssUrl"]);
+                const stored = await FeedRepository.getStoredLinks(feed.id, [
+                    `${base}/main/post-0`,
+                    `${base}/main/unknown`,
+                ]);
+                assert.ok(stored.success);
+                assert.deepEqual([...stored.data.knownLinks], [`${base}/main/post-0`]);
+                assert.equal(stored.data.storedCount, 2);
             }
         );
 

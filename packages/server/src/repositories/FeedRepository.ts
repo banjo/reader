@@ -1,6 +1,7 @@
 import { Feed, FeedWithContent, FeedWithItems, Prisma, prisma } from "db";
 import { AsyncResultType, feedSearchLimit, Filter, Pagination, SearchFeed } from "model";
 import { Result, createLogger } from "utils";
+import { initialFeedItemLimit, type StoredFeedLinks } from "../shared/lib/feed-refresh";
 import {
     contentOrderBy,
     getContentSearchWhere,
@@ -35,7 +36,6 @@ export type FeedItemsCountOptions = {
 type FeedForRefresh = {
     id: number;
     rssUrl: string;
-    contentItems: { link: string }[];
 };
 
 type SaveSubscriptionProps = {
@@ -175,9 +175,6 @@ const getFeedForRefresh = async (feedId: number): AsyncResultType<FeedForRefresh
         select: {
             id: true,
             rssUrl: true,
-            contentItems: {
-                select: { link: true },
-            },
         },
     });
 
@@ -187,6 +184,39 @@ const getFeedForRefresh = async (feedId: number): AsyncResultType<FeedForRefresh
     }
 
     return Result.ok(feed);
+};
+
+/**
+ * Looks up only the given links: a feed can have tens of thousands of stored
+ * posts, while an RSS document has a few dozen.
+ */
+const getStoredLinks = async (
+    feedId: number,
+    links: string[]
+): AsyncResultType<StoredFeedLinks> => {
+    try {
+        const [known, stored] = await Promise.all([
+            prisma.itemContent.findMany({
+                where: { feedId, link: { in: links } },
+                select: { link: true },
+            }),
+            // Ordered to stay on the (feedId, link) index instead of scanning the table.
+            prisma.itemContent.findMany({
+                where: { feedId },
+                orderBy: { link: "asc" },
+                take: initialFeedItemLimit,
+                select: { link: true },
+            }),
+        ]);
+
+        return Result.ok({
+            knownLinks: new Set(known.map(item => item.link)),
+            storedCount: stored.length,
+        });
+    } catch (error: unknown) {
+        logger.error(`Could not find stored links for feed ${feedId} - ${error}`);
+        return Result.error("Could not find stored links", "InternalError");
+    }
 };
 
 export type OrphanedFeed = {
@@ -510,6 +540,7 @@ export const FeedRepository = {
     saveSubscription,
     getAllFeedsByUserId,
     getFeedForRefresh,
+    getStoredLinks,
     countUserFeeds,
     getOrphanedFeeds,
     deleteFeed,

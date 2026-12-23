@@ -30,7 +30,7 @@ const processor = async (job: Job<FetchJobData>) => {
     logger.info(`Fetching ${feed.rssUrl}`);
 
     const updatedContent = await ParseService.shouldParseAgain({
-        currentLinks: new Set(feed.contentItems.map(content => content.link)),
+        getStoredLinks: links => FeedRepository.getStoredLinks(feed.id, links),
         url: feed.rssUrl,
         attempts: 1,
     });

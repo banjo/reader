@@ -5,7 +5,7 @@ import RssParser from "rss-parser";
 import { createLogger, Result } from "utils";
 import { z } from "zod";
 import { ContentMapper } from "../mappers/ContentMapper";
-import { FeedRefresh } from "../shared/lib/feed-refresh";
+import { FeedRefresh, type StoredFeedLinks } from "../shared/lib/feed-refresh";
 import {
     ExternalRequestError,
     externalRequestLimits,
@@ -123,7 +123,7 @@ export type ParseItem = z.infer<typeof ParseItemSchema>;
 export type ParseFeed = z.infer<typeof ParseFeedSchema>;
 
 type ShouldParseAgainProps = {
-    currentLinks: Set<string>;
+    getStoredLinks: (links: string[]) => Promise<ResultType<StoredFeedLinks>>;
     url: string;
     attempts?: number;
 };
@@ -322,7 +322,7 @@ const parseFavicon = async (url: string, options: ParseOptions = {}): ParseResul
 };
 
 const shouldParseAgain = async ({
-    currentLinks,
+    getStoredLinks,
     url,
     attempts,
 }: ShouldParseAgainProps): ParseResult<Prisma.ItemContentCreateManyFeedInput[]> => {
@@ -333,9 +333,16 @@ const shouldParseAgain = async ({
         return newFeed;
     }
 
+    const { items } = newFeed.data;
+    const storedLinks = await getStoredLinks(items.map(item => item.link));
+
+    if (!storedLinks.success) {
+        return { ...storedLinks, retryable: true };
+    }
+
     const contentToCreate = FeedRefresh.selectNewFeedItems({
-        items: newFeed.data.items,
-        currentLinks,
+        items,
+        ...storedLinks.data,
     }).map(ContentMapper.parseItemToCreateContent);
 
     return Result.ok(contentToCreate);

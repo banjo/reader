@@ -1,11 +1,17 @@
 import type { ParseItem } from "../../services/ParseService";
 
-type SelectNewFeedItemsProps = {
-    items: ParseItem[];
-    currentLinks: Set<string>;
+export type StoredFeedLinks = {
+    /** The links from the RSS document that are already stored. */
+    knownLinks: Set<string>;
+    /** Number of posts stored for the feed, counted up to `initialFeedItemLimit`. */
+    storedCount: number;
 };
 
-const initialFeedItemLimit = 200;
+type SelectNewFeedItemsProps = StoredFeedLinks & {
+    items: ParseItem[];
+};
+
+export const initialFeedItemLimit = 200;
 
 const newestFirst = (items: ParseItem[]) =>
     [...items].sort(
@@ -15,19 +21,19 @@ const newestFirst = (items: ParseItem[]) =>
 const selectInitialFeedItems = (items: ParseItem[]) =>
     newestFirst(items).slice(0, initialFeedItemLimit);
 
-const selectNewFeedItems = ({ items, currentLinks }: SelectNewFeedItemsProps) => {
+const selectNewFeedItems = ({ items, knownLinks, storedCount }: SelectNewFeedItemsProps) => {
     let candidates = newestFirst(items);
 
-    if (currentLinks.size === 0) {
+    if (storedCount === 0) {
         return candidates.slice(0, initialFeedItemLimit);
     }
 
     // Do not backfill the history intentionally skipped by the initial import.
-    if (currentLinks.size >= initialFeedItemLimit && candidates.length > initialFeedItemLimit) {
+    if (storedCount >= initialFeedItemLimit && candidates.length > initialFeedItemLimit) {
         let lastKnownIndex = -1;
         for (let index = candidates.length - 1; index >= 0; index--) {
             const item = candidates[index];
-            if (item && currentLinks.has(item.link)) {
+            if (item && knownLinks.has(item.link)) {
                 lastKnownIndex = index;
                 break;
             }
@@ -36,7 +42,7 @@ const selectNewFeedItems = ({ items, currentLinks }: SelectNewFeedItemsProps) =>
         candidates = candidates.slice(0, end);
     }
 
-    return candidates.filter(item => !currentLinks.has(item.link));
+    return candidates.filter(item => !knownLinks.has(item.link));
 };
 
 export const FeedRefresh = { selectInitialFeedItems, selectNewFeedItems };
